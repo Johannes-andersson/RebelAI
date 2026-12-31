@@ -477,7 +477,7 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
   }
 
   if (p === "/api/internet") {
-    if (method === "PUT" || method === "POST") {
+    if (method === "PATCH" || method === "PUT" || method === "POST") {
       const body = init?.body ? (JSON.parse(String(init.body)) as { enabled?: boolean }) : {};
       const enabled = Boolean(body.enabled);
       writeStore("internet", enabled);
@@ -488,12 +488,26 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
 
   if (p === "/api/model-settings") {
     const tag = url.searchParams.get("tag") || "default";
-    if (method === "PUT" || method === "POST") {
-      const body = init?.body ? JSON.parse(String(init.body)) : {};
-      writeStore(`model-settings:${tag}`, body);
-      return jsonResponse(body);
+    let preferences = readStore(`model-settings:${tag}`, automaticPreferences);
+    if (method === "PATCH" || method === "PUT" || method === "POST") {
+      preferences = init?.body ? JSON.parse(String(init.body)) : automaticPreferences;
+      writeStore(`model-settings:${tag}`, preferences);
     }
-    return jsonResponse(readStore(`model-settings:${tag}`, automaticPreferences));
+    const sys = detectBrowserSystemInfo();
+    return jsonResponse({
+      tag,
+      sizeBytes: null,
+      preferences,
+      limit: 8192,
+      recommended: 4096,
+      reason: "Browser estimate based on detected system memory.",
+      modelContext: 8192,
+      totalBytes: sys.memoryBytes,
+      freeBytes: null,
+      warning: null,
+      options: { num_ctx: 4096, num_predict: 1024 },
+      loaded: null,
+    });
   }
 
   if (p === "/api/tasks") {
@@ -503,11 +517,9 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
       const bodyId = body["id"];
       if (body["kind"] === "delete" && typeof bodyId === "string") {
-        writeStore(
-          "tasks",
-          tasks.filter((t) => t["id"] !== bodyId),
-        );
-        return jsonResponse({ deleted: true });
+        const next = tasks.filter((t) => t["id"] !== bodyId);
+        writeStore("tasks", next);
+        return jsonResponse({ tasks: next, projects: [] });
       }
       const id = typeof bodyId === "string" && bodyId ? bodyId : crypto.randomUUID();
       const draft = (body["draft"] as Record<string, unknown> | undefined) ?? body;
@@ -526,7 +538,7 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
       };
       const next = [item, ...tasks.filter((t) => t["id"] !== id)];
       writeStore("tasks", next);
-      return jsonResponse(item);
+      return jsonResponse({ tasks: next, projects: [] });
     }
   }
 
@@ -559,9 +571,18 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
       history: Array<Record<string, unknown>>;
       settings: { enabled: boolean; lead: number };
     }>("reminders", { reminders: [], history: [], settings: { enabled: true, lead: 15 } });
-    if (method === "GET") return jsonResponse({ ...data, unread: 0 });
+    if (method === "GET") {
+      return jsonResponse({
+        reminders: Array.isArray(data.reminders) ? data.reminders : [],
+        history: Array.isArray(data.history) ? data.history : [],
+        pending: [],
+        settings: data.settings ?? { enabled: true, lead: 15 },
+      });
+    }
     if (method === "POST") {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (body["kind"] === "claim") return jsonResponse({ claimed: 0 });
+      if (body["kind"] === "desktop") return jsonResponse({ reserved: false });
       if (body["kind"] === "settings") {
         data.settings = {
           enabled: Boolean(body["enabled"]),
@@ -578,32 +599,43 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
         data.reminders = [item, ...data.reminders.filter((r) => r["id"] !== id)];
       }
       writeStore("reminders", data);
-      return jsonResponse({ ...data, unread: 0 });
+      return jsonResponse({
+        reminders: data.reminders,
+        history: data.history,
+        pending: [],
+        settings: data.settings,
+      });
     }
   }
 
   if (p === "/api/memories" || p.startsWith("/api/memories/")) {
-    const data = readStore<{ enabled: boolean; items: Array<Record<string, unknown>> }>(
+    const data = readStore<{ enabled: boolean; memories: Array<Record<string, unknown>> }>(
       "memories",
-      { enabled: true, items: [] },
+      { enabled: true, memories: [] },
     );
-    if (method === "GET") return jsonResponse(data);
+    const list = Array.isArray(data.memories) ? data.memories : [];
+    if (method === "GET") return jsonResponse({ enabled: Boolean(data.enabled), memories: list });
     if (method === "DELETE") {
       const id = p.replace("/api/memories/", "");
-      data.items = id && id !== "/api/memories" ? data.items.filter((m) => m["id"] !== id) : [];
-      writeStore("memories", data);
-      return jsonResponse(data);
+      const next = id && id !== "/api/memories" ? list.filter((m) => m["id"] !== id) : [];
+      writeStore("memories", { enabled: Boolean(data.enabled), memories: next });
+      return jsonResponse({ enabled: Boolean(data.enabled), memories: next });
     }
     if (method === "PATCH" || method === "POST" || method === "PUT") {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-      if (typeof body["enabled"] === "boolean") data.enabled = body["enabled"];
-      writeStore("memories", data);
-      return jsonResponse(data);
+      const enabled =
+        typeof body["enabled"] === "boolean" ? body["enabled"] : Boolean(data.enabled);
+      writeStore("memories", { enabled, memories: list });
+      return jsonResponse({ enabled, memories: list });
     }
   }
 
-  if (p === "/api/documents" || p === "/api/document-search") {
+  if (p === "/api/documents") {
     return jsonResponse([]);
+  }
+
+  if (p === "/api/document-search") {
+    return jsonResponse({ status: "idle", progress: null, error: null });
   }
 
   return jsonResponse({ error: "Not available in hosted mode." }, 404);
