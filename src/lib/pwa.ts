@@ -1,4 +1,7 @@
 import { useSyncExternalStore } from "react";
+import { installHostedBackend } from "./hosted-backend";
+
+installHostedBackend();
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
