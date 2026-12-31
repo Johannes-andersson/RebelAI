@@ -124,6 +124,11 @@ function ModelsPage() {
           <section>
             <h2 className="eyebrow">Installed Models</h2>
             <div className="mt-4 space-y-3">
+              {!library.loading && !library.ready && !library.inventory && (
+                <p className="text-sm text-muted-foreground">
+                  Start Ollama on this computer and click Refresh to view installed models.
+                </p>
+              )}
               {library.ready && mine.length === 0 && (
                 <p className="text-muted-foreground">
                   No models installed yet. Install a model below to start chatting.
@@ -184,6 +189,11 @@ function ModelsPage() {
               Hardware fit and download sizes are estimates. Installation progress shows each file
               as Ollama downloads it.
             </p>
+            {!library.loading && !library.ready && !library.inventory && (
+              <p className="mt-4 text-sm text-muted-foreground">
+                Connect Ollama and click Refresh to browse and install models.
+              </p>
+            )}
             {library.ready && available.length === 0 && (
               <p className="mt-4 text-muted-foreground">All supported models are installed.</p>
             )}

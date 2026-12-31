@@ -1,4 +1,5 @@
 import { NotificationIndicator } from "./notification-indicator";
+import { PwaInstallButton } from "./pwa-install-button";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -164,6 +165,7 @@ export function AppShell({ children, onNewChat }: { children: ReactNode; onNewCh
           ))}
         </ul>
         <NotificationIndicator />
+        <PwaInstallButton compact />
         <div className="mt-auto flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm">
           <StatusDot tone={running ? "success" : "muted"} />
           {running ? "Local model selected" : "No model selected"}

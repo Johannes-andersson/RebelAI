@@ -112,6 +112,7 @@ function ChatSession({
       !model ||
       chat.loading ||
       chat.modelLoading ||
+      chat.modelUnavailable ||
       chat.pending ||
       chat.saving
     )
@@ -155,7 +156,9 @@ function ChatSession({
           <p className="text-xs text-muted-foreground">
             {chat.loading || chat.modelLoading
               ? "Checking saved model…"
-              : `${modelName} • Local${model ? ` · ${model.tag}` : ""}`}
+              : chat.modelUnavailable
+                ? "Ollama unavailable"
+                : `${modelName} • Local${model ? ` · ${model.tag}` : ""}`}
           </p>
         </div>
         <select
@@ -165,6 +168,7 @@ function ChatSession({
             chat.pending ||
             chat.loading ||
             chat.modelLoading ||
+            chat.modelUnavailable ||
             chat.saving ||
             installedModels.length === 0
           }
@@ -288,7 +292,13 @@ function ChatSession({
                       </p>
                       <button
                         className="link-quiet rounded px-2 py-1 text-xs opacity-70 hover:opacity-100 focus-visible:opacity-100"
-                        disabled={chat.pending || chat.modelLoading || chat.saving || !model}
+                        disabled={
+                          chat.pending ||
+                          chat.modelLoading ||
+                          chat.modelUnavailable ||
+                          chat.saving ||
+                          !model
+                        }
                         onClick={() => {
                           setEditing({ id: m.id, text: m.content });
                           setConfirmEdit(false);
@@ -337,6 +347,7 @@ function ChatSession({
                             disabled={
                               chat.pending ||
                               chat.modelLoading ||
+                              chat.modelUnavailable ||
                               chat.saving ||
                               !model ||
                               !!editing
@@ -490,6 +501,7 @@ function ChatSession({
                     chat.pending ||
                     chat.loading ||
                     chat.modelLoading ||
+                    chat.modelUnavailable ||
                     chat.saving ||
                     !model
                   }

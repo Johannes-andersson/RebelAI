@@ -95,10 +95,11 @@ export function CalendarPage() {
         Saved only on this computer. Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.
         Recurring times retain their saved timezone. No external calendar sync.
       </p>
-      <label>
-        Recurring window (90 days)
+      <label className="inline-flex items-center gap-3 text-sm">
+        <span>Recurring window (90 days)</span>
         <input
           type="date"
+          className="rounded-md border border-input bg-background px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           value={windowStart}
           onChange={(e) => {
             if (e.target.value) setWindowStart(e.target.value);

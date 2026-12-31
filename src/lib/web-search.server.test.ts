@@ -45,6 +45,27 @@ it("supports documented SearXNG JSON results without an API key", async () => {
   expect(fetcher.mock.calls[0]![0].pathname).toBe("/search");
   expect(fetcher.mock.calls[0]![0].searchParams.get("format")).toBe("json");
 });
+it("defaults to keyless DuckDuckGo HTML search when no API key is configured", async () => {
+  vi.stubEnv("WEB_SEARCH_PROVIDER", "");
+  vi.stubEnv("BRAVE_SEARCH_API_KEY", "");
+  const html = `
+    <div class="result results_links">
+      <div class="links_main">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews&amp;rut=1"><b>News</b> &amp; Updates</a>
+        <a class="result__snippet">Verified fixture</a>
+      </div>
+    </div>`;
+  const fetcher = vi
+    .fn()
+    .mockResolvedValue(new Response(html, { headers: { "content-type": "text/html" } }));
+  vi.stubGlobal("fetch", fetcher);
+  expect(await configuredSearchProvider().search("News", signal())).toEqual([
+    { title: "News & Updates", url: "https://example.com/news", snippet: "Verified fixture" },
+  ]);
+  expect(fetcher.mock.calls[0]![0].origin + fetcher.mock.calls[0]![0].pathname).toBe(
+    "https://html.duckduckgo.com/html/",
+  );
+});
 it.each([
   [401, "refused"],
   [403, "refused"],

@@ -1,6 +1,7 @@
 import { ModelSettings } from "@/components/model-settings";
 import { InternetSetting } from "@/components/internet-setting";
 import { MemorySettings } from "@/components/memory-settings";
+import { PwaInstallButton } from "@/components/pwa-install-button";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { AppShell, PageHeader } from "@/components/app-shell";
@@ -70,6 +71,12 @@ function SettingsPage() {
         <div key={tab} className="screen-enter max-w-2xl flex-1 overflow-y-auto px-4 py-8">
           {tab === "General" && (
             <div className="panel px-6">
+              <Row
+                title="Desktop app (PWA)"
+                desc="Add Rebel AI to your MacBook Dock, Launchpad, or Desktop."
+              >
+                <PwaInstallButton />
+              </Row>
               <Row title="Open Rebel AI at login">
                 <Toggle
                   label="Open at login"

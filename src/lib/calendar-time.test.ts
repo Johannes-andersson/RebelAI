@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from "vitest";
 import { zonedParts, zonedInstant, validTimeZone } from "./calendar-time";
 import { resolveEventDate } from "./calendar-action.server";

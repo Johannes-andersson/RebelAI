@@ -21,19 +21,19 @@ export function ReminderFields({
     [error, setError] = useState("");
   return (
     <div className="space-y-3">
-      <label className="block">
+      <label className="block text-sm">
         Reminder title
         <input
-          className="block w-full bg-background p-2"
+          className="mt-1 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
           maxLength={200}
           value={value.title}
           onChange={(e) => onChange({ ...value, title: e.target.value })}
         />
       </label>
-      <label>
-        Attached to
+      <label className="inline-flex items-center gap-2 text-sm">
+        <span>Attached to</span>
         <select
-          className="ml-2 bg-background p-2"
+          className="rounded-md border border-input bg-background px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           value={value.targetKind}
           onChange={(e) =>
             onChange({
@@ -51,10 +51,10 @@ export function ReminderFields({
         </select>
       </label>
       {value.targetKind !== "standalone" && (
-        <label>
-          Target
+        <label className="ml-4 inline-flex items-center gap-2 text-sm">
+          <span>Target</span>
           <select
-            className="bg-background p-2"
+            className="rounded-md border border-input bg-background px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
             value={value.targetId ?? ""}
             onChange={(e) => onChange({ ...value, targetId: e.target.value || null })}
           >
@@ -69,12 +69,12 @@ export function ReminderFields({
       )}
       {value.targetKind === "standalone" ? (
         <>
-          <label className="block">
-            Reminder time ({value.timeZone})
+          <label className="block text-sm">
+            <span className="block">Reminder time ({value.timeZone})</span>
             <input
               required
               type="datetime-local"
-              className="bg-background p-2"
+              className="mt-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
               value={local}
               onChange={(e) => {
                 setLocal(e.target.value);
@@ -96,31 +96,35 @@ export function ReminderFields({
           />
         </>
       ) : (
-        <p className="text-xs">
+        <p className="text-xs text-muted-foreground">
           Uses the target’s current start/due time. All-day events and tasks without a due time
           cannot send timed reminders.
         </p>
       )}
-      <label className="block">
-        Minutes before (0 for exact time)
+      <label className="block text-sm">
+        <span className="block">Minutes before (0 for exact time)</span>
         <input
           type="number"
           min={0}
           max={10080}
           value={value.leadMinutes}
           onChange={(e) => onChange({ ...value, leadMinutes: Number(e.target.value) })}
-          className="bg-background p-2"
+          className="mt-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
         />
       </label>
-      <label>
+      <label className="inline-flex items-center gap-2 text-sm">
         <input
           type="checkbox"
           checked={value.enabled}
           onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
-        />{" "}
-        Enabled
+        />
+        <span>Enabled</span>
       </label>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -258,9 +262,10 @@ export function RemindersPage() {
         />{" "}
         Allow reminder alerts
       </label>
-      <label>
-        Default lead time
+      <label className="inline-flex items-center gap-3 text-sm">
+        <span>Default lead time</span>
         <select
+          className="rounded-md border border-input bg-background px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           value={query.data?.settings.lead ?? 15}
           onChange={(e) =>
             void change({
@@ -296,7 +301,11 @@ export function RemindersPage() {
       >
         New reminder
       </button>
-      {(error || query.error) && <p role="alert">{error || query.error?.message}</p>}
+      {(error || query.error) && (
+        <p role="alert" className="text-sm text-destructive">
+          {error || query.error?.message}
+        </p>
+      )}
       {draft && (
         <form
           className="rounded-xl border border-border bg-panel p-4 space-y-3"
@@ -306,15 +315,20 @@ export function RemindersPage() {
           }}
         >
           <ReminderFields value={draft} onChange={setDraft} />
-          <button className="btn-primary" disabled={busy}>
-            Confirm reminder
-          </button>
-          <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>
-            Cancel
-          </button>
+          <div className="flex items-center gap-2 pt-1">
+            <button className="btn-primary" disabled={busy}>
+              Confirm reminder
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+          </div>
         </form>
       )}
-      <h2>Saved reminders</h2>
+      <h2 className="eyebrow pt-2">Saved reminders</h2>
+      {query.data && query.data.reminders.length === 0 && (
+        <p className="text-sm text-muted-foreground">No saved reminders yet.</p>
+      )}
       {query.data?.reminders.map((r) => (
         <div key={r.id} className="rounded border border-border p-3">
           {r.title} · {r.enabled ? "Enabled" : "Disabled"}
@@ -330,7 +344,10 @@ export function RemindersPage() {
           </button>
         </div>
       ))}
-      <h2>Reminder history and pending alerts</h2>
+      <h2 className="eyebrow pt-2">Reminder history and pending alerts</h2>
+      {query.data && query.data.history.length === 0 && (
+        <p className="text-sm text-muted-foreground">No reminder alerts yet.</p>
+      )}
       {query.data?.history.map((r) => (
         <div key={r.id} className="rounded border border-border p-3">
           <p>
@@ -340,7 +357,7 @@ export function RemindersPage() {
             {r.status === "delivered" ? "Available in app" : r.status} · desktop: {r.desktop}
           </p>
           {r.status === "delivered" && (
-            <>
+            <div className="mt-2 flex items-center gap-2">
               <button
                 disabled={busy}
                 className="btn-secondary"
@@ -355,7 +372,7 @@ export function RemindersPage() {
               >
                 Dismiss
               </button>
-            </>
+            </div>
           )}
         </div>
       ))}

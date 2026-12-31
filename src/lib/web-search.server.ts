@@ -5,15 +5,24 @@ export class SearchError extends Error {}
 export interface SearchProvider {
   search(query: string, signal: AbortSignal): Promise<WebSource[]>;
 }
+const decodeEntities = (value: string) =>
+  value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&nbsp;/g, " ");
+
 const plain = (value: unknown, limit: number) =>
   typeof value === "string"
-    ? value
-        .replace(/<[^>]*>/g, " ")
+    ? decodeEntities(value.replace(/<[^>]*>/g, " "))
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, limit)
     : "";
-async function limitedJson(response: Response) {
+
+async function limitedText(response: Response) {
   if (!response.body) throw new SearchError("The search provider returned an empty response.");
   const reader = response.body.getReader();
   let text = "",
@@ -30,16 +39,67 @@ async function limitedJson(response: Response) {
         );
       text += decoder.decode(value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode()) as unknown;
+    return text + decoder.decode();
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
+
+async function limitedJson(response: Response) {
+  return JSON.parse(await limitedText(response)) as unknown;
+}
+
+function unwrapDuckDuckGoUrl(rawHref: string): string {
+  const cleaned = decodeEntities(rawHref).trim();
+  if (!cleaned) return "";
+  try {
+    const parsed = new URL(cleaned, "https://duckduckgo.com");
+    const uddg = parsed.searchParams.get("uddg");
+    if (uddg) return uddg;
+    return parsed.href;
+  } catch {
+    return "";
+  }
+}
+
+function parseDuckDuckGoHtml(html: string): WebSource[] {
+  const seen = new Set<string>();
+  const sources: WebSource[] = [];
+  const blockRegex = /<div[^>]*class="[^"]*\bresult\b[^"]*"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi;
+  const linkRegex =
+    /<a[^>]*class="[^"]*\bresult__a\b[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i;
+  const snippetRegex =
+    /<(?:a|div|span)[^>]*class="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/i;
+
+  const blocks = Array.from(html.matchAll(blockRegex), (m) => m[1] ?? "");
+  const candidates = blocks.length ? blocks : [html];
+
+  for (const block of candidates) {
+    const linkMatch = block.match(linkRegex);
+    if (!linkMatch) continue;
+    const url = unwrapDuckDuckGoUrl(linkMatch[1] ?? "");
+    const title = plain(linkMatch[2] ?? "", 200);
+    const snippetMatch = block.match(snippetRegex);
+    const snippet = plain(snippetMatch?.[1] ?? "", 1200) || title;
+    const parsed = webSourceSchema.safeParse({ title, url, snippet });
+    if (!parsed.success || !parsed.data.snippet || seen.has(parsed.data.url)) continue;
+    seen.add(parsed.data.url);
+    sources.push({
+      ...parsed.data,
+      title: parsed.data.title || new URL(parsed.data.url).hostname,
+    });
+    if (sources.length === 5) break;
+  }
+  return sources;
+}
+
 export function configuredSearchProvider(): SearchProvider {
   return {
     async search(query, signal) {
-      const provider = process.env["WEB_SEARCH_PROVIDER"]?.trim() || "brave";
+      const explicitProvider = process.env["WEB_SEARCH_PROVIDER"]?.trim();
+      const hasBraveKey = Boolean(process.env["BRAVE_SEARCH_API_KEY"]?.trim());
+      const provider = explicitProvider || (hasBraveKey ? "brave" : "duckduckgo");
       const headers: Record<string, string> = { Accept: "application/json" };
       let url: URL;
       if (provider === "brave") {
@@ -75,15 +135,24 @@ export function configuredSearchProvider(): SearchProvider {
         }
         url.searchParams.set("format", "json");
         url.searchParams.set("categories", "general");
+      } else if (provider === "duckduckgo") {
+        url = new URL("https://html.duckduckgo.com/html/");
+        headers["Accept"] = "text/html,application/xhtml+xml";
+        headers["User-Agent"] =
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
       } else
         throw new SearchError(
-          "The configured search provider is not supported. Choose Brave or SearXNG.",
+          "The configured search provider is not supported. Choose DuckDuckGo, Brave, or SearXNG.",
         );
       url.searchParams.set("q", query.slice(0, 360));
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
       try {
         deadline.throwIfAborted();
-        const response = await fetch(url, { headers, signal: deadline, redirect: "error" });
+        const response = await fetch(url, {
+          headers,
+          signal: deadline,
+          redirect: provider === "duckduckgo" ? "follow" : "error",
+        });
         if (!response.ok) {
           await response.body?.cancel();
           throw new SearchError(
@@ -95,6 +164,11 @@ export function configuredSearchProvider(): SearchProvider {
                   ? "The search provider refused access. Check its server-side credentials or JSON API configuration."
                   : "The search provider is unavailable. Try again later.",
           );
+        }
+        if (provider === "duckduckgo") {
+          const html = await limitedText(response);
+          deadline.throwIfAborted();
+          return parseDuckDuckGoHtml(html);
         }
         let payload: unknown;
         try {
