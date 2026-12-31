@@ -189,14 +189,7 @@ async function handleHostedChat(request: Request): Promise<Response> {
   const assistantId = `${messageId}:assistant`;
   if (!content || !modelId) return jsonResponse({ error: "Missing message or model." }, 400);
 
-  let modelTag = ollamaModelTags[modelId] ?? modelId;
-  try {
-    const inv = await fetchOllamaInventory(request.signal);
-    const found = inv.installed.find((m) => m.id === modelId || m.tag === modelId);
-    if (found) modelTag = found.tag;
-  } catch {
-    return ollamaCorsError();
-  }
+  const modelTag = ollamaModelTags[modelId] ?? modelId;
 
   const now = new Date().toISOString();
   const conversations = getConversations();
@@ -242,11 +235,12 @@ async function handleHostedChat(request: Request): Promise<Response> {
 
   if (internetEnabled && intent.needed && intent.query) {
     try {
+      const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
       const searchRes = await nativeFetch!("/api/web-search", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ query: intent.query }),
-        signal: request.signal,
+        signal: searchSignal,
       });
       if (searchRes.ok) {
         const payload = (await searchRes.json()) as { sources?: WebSource[] };
@@ -278,7 +272,7 @@ async function handleHostedChat(request: Request): Promise<Response> {
     } catch {
       webSearchEvent = {
         status: "unavailable",
-        notice: "Could not reach web search.",
+        notice: "Web search timed out — answered locally.",
         sources: [],
       };
     }
@@ -289,12 +283,30 @@ async function handleHostedChat(request: Request): Promise<Response> {
     if (m.status === "complete") ollamaMessages.push({ role: m.role, content: m.content });
   }
 
+  const savedPrefs = readStore(`model-settings:${modelTag}`, automaticPreferences);
+  const options: Record<string, number> = {
+    num_ctx: savedPrefs.mode === "custom" && savedPrefs.context ? savedPrefs.context : 4096,
+    num_predict: savedPrefs.mode === "custom" && savedPrefs.maxOutput ? savedPrefs.maxOutput : 1024,
+  };
+  if (savedPrefs.mode === "custom" && typeof savedPrefs.temperature === "number") {
+    options["temperature"] = savedPrefs.temperature;
+  }
+  if (savedPrefs.mode === "custom" && typeof savedPrefs.topP === "number") {
+    options["top_p"] = savedPrefs.topP;
+  }
+
   let ollamaRes: Response;
   try {
     ollamaRes = await nativeFetch!(`${getOllamaBase()}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: modelTag, messages: ollamaMessages, stream: true }),
+      body: JSON.stringify({
+        model: modelTag,
+        messages: ollamaMessages,
+        stream: true,
+        keep_alive: "15m",
+        options,
+      }),
       signal: request.signal,
     });
   } catch {
