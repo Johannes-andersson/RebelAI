@@ -246,16 +246,61 @@ async function handleHostedChat(request: Request): Promise<Response> {
   conv.modelTag = modelTag;
   saveConversations(conversations);
 
+  const memoryStore = readStore<{
+    enabled: boolean;
+    memories: Array<{
+      id: string;
+      content: string;
+      category?: string;
+      createdAt: string;
+      updatedAt: string;
+      sourceConversationId: string | null;
+    }>;
+  }>("memories", { enabled: true, memories: [] });
+  const memoryEnabled = memoryStore.enabled !== false;
+  const savedMemories = Array.isArray(memoryStore.memories) ? memoryStore.memories : [];
+
+  const memoryMatch = content.match(
+    /^(?:please\s+)?(?:remem?ber(?:\s+that)?|save\s+(?:this\s+)?to\s+memory(?:\s+that)?|keep\s+(?:this\s+)?in\s+memory(?:\s+that)?)\s*[:,]?\s*(.+)$/i,
+  );
+  const extractedMemory = memoryMatch?.[1]?.trim().slice(0, 400) || null;
+  let updatedMemories = savedMemories;
+  if (memoryEnabled && extractedMemory) {
+    const normalized = extractedMemory.toLowerCase();
+    const exists = savedMemories.some((m) => m.content.trim().toLowerCase() === normalized);
+    if (!exists) {
+      const memItem = {
+        id: crypto.randomUUID(),
+        content: extractedMemory,
+        category: "fact",
+        createdAt: now,
+        updatedAt: now,
+        sourceConversationId: conversationId,
+      };
+      updatedMemories = [memItem, ...savedMemories];
+      writeStore("memories", { enabled: true, memories: updatedMemories });
+    }
+  }
+
   const internetEnabled = readStore<boolean>("internet", false);
   const webMode = body.webMode ?? (internetEnabled ? "auto" : "off");
   const isClockQuestion =
     /^(?:what(?:'s| is)?\s+(?:the\s+)?(?:current\s+|precise\s+|today'?s\s+)?(?:date|time|day|year|month|day of the week)|tell me (?:the )?(?:date|time))\b/i.test(
       content,
     );
+  const isConversational =
+    Boolean(extractedMemory) ||
+    /^(?:hi|hello|hey|morning|good (?:morning|afternoon|evening)|thanks|thank you|ok|okay|what can you do|who are you|help)\b[?!.\s]*$/i.test(
+      content,
+    );
   const intent = searchIntent(content, priorMessages);
   const shouldSearch =
-    webMode === "on" ||
-    (webMode === "auto" && internetEnabled && intent.needed && !isClockQuestion);
+    (webMode === "on" && !extractedMemory) ||
+    (webMode === "auto" &&
+      internetEnabled &&
+      intent.needed &&
+      !isClockQuestion &&
+      !isConversational);
   const searchQuery = intent.query || content.slice(0, 240);
   let webSearchEvent: WebSearch | undefined;
 
@@ -274,8 +319,17 @@ async function handleHostedChat(request: Request): Promise<Response> {
   }).format(new Date());
 
   const systemParts = [
-    `Current local date and time: ${localClock} (${timeZone}). Answer date, day, and time questions directly and concisely using this clock.`,
+    `Reference clock: ${localClock} (${timeZone}). ONLY mention the date or time if the user explicitly asks for it.`,
   ];
+  if (memoryEnabled && updatedMemories.length > 0) {
+    const memLines = updatedMemories
+      .slice(0, 20)
+      .map((m) => `- ${m.content}`)
+      .join("\n");
+    systemParts.push(
+      `Saved user memories (use naturally when relevant; do not list them unless asked):\n${memLines}`,
+    );
+  }
   if (typeof body.systemPrompt === "string" && body.systemPrompt.trim()) {
     systemParts.push(body.systemPrompt.trim());
   }
@@ -472,6 +526,7 @@ async function handleHostedChat(request: Request): Promise<Response> {
           msg.content = accumulated;
           msg.status = accumulated ? "complete" : "error";
           if (webSearchEvent) msg.webSearch = webSearchEvent;
+          if (memoryEnabled && updatedMemories.length > 0) msg.memoryUsed = true;
           if (accumulated) {
             msg.performance = {
               modelTag,
@@ -782,6 +837,26 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
     }
     if (method === "PATCH" || method === "POST" || method === "PUT") {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const id = p.startsWith("/api/memories/")
+        ? decodeURIComponent(p.replace("/api/memories/", ""))
+        : "";
+      if (id && typeof body["content"] === "string") {
+        const nextContent = body["content"].trim().slice(0, 400);
+        const nextCategory =
+          typeof body["category"] === "string" ? body["category"].trim().slice(0, 80) : undefined;
+        const nextList = list.map((m) =>
+          m["id"] === id
+            ? {
+                ...m,
+                content: nextContent || m["content"],
+                ...(nextCategory !== undefined ? { category: nextCategory } : {}),
+                updatedAt: new Date().toISOString(),
+              }
+            : m,
+        );
+        writeStore("memories", { enabled: Boolean(data.enabled), memories: nextList });
+        return jsonResponse({ enabled: Boolean(data.enabled), memories: nextList });
+      }
       const enabled =
         typeof body["enabled"] === "boolean" ? body["enabled"] : Boolean(data.enabled);
       writeStore("memories", { enabled, memories: list });
