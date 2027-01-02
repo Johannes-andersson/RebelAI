@@ -248,16 +248,38 @@ async function handleHostedChat(request: Request): Promise<Response> {
 
   const internetEnabled = readStore<boolean>("internet", false);
   const webMode = body.webMode ?? (internetEnabled ? "auto" : "off");
+  const isClockQuestion =
+    /^(?:what(?:'s| is)?\s+(?:the\s+)?(?:current\s+|precise\s+|today'?s\s+)?(?:date|time|day|year|month|day of the week)|tell me (?:the )?(?:date|time))\b/i.test(
+      content,
+    );
   const intent = searchIntent(content, priorMessages);
-  const shouldSearch = webMode === "on" || (webMode === "auto" && internetEnabled && intent.needed);
+  const shouldSearch =
+    webMode === "on" ||
+    (webMode === "auto" && internetEnabled && intent.needed && !isClockQuestion);
   const searchQuery = intent.query || content.slice(0, 240);
   let webSearchEvent: WebSearch | undefined;
 
   const ollamaMessages: Array<{ role: string; content: string }> = [];
 
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const localClock = new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+    timeZoneName: "short",
+  }).format(new Date());
+
+  const systemParts = [
+    `Current local date and time: ${localClock} (${timeZone}). Answer date, day, and time questions directly and concisely using this clock.`,
+  ];
   if (typeof body.systemPrompt === "string" && body.systemPrompt.trim()) {
-    ollamaMessages.push({ role: "system", content: body.systemPrompt.trim() });
+    systemParts.push(body.systemPrompt.trim());
   }
+  ollamaMessages.push({ role: "system", content: systemParts.join("\n\n") });
 
   if (shouldSearch && searchQuery) {
     try {
@@ -285,7 +307,7 @@ async function handleHostedChat(request: Request): Promise<Response> {
             .join("\n");
           ollamaMessages.push({
             role: "system",
-            content: `Use these current web search results when answering, and cite sources naturally:\n${contextLines}`,
+            content: `Optional web search results (only use results that directly answer the user's question; ignore unrelated snippets):\n${contextLines}`,
           });
         }
       } else {
