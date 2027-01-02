@@ -1,4 +1,4 @@
-const CACHE_NAME = "rebel-ai-static-v1";
+const CACHE_NAME = "rebel-ai-static-v2";
 const PRECACHE_URLS = [
   "/manifest.webmanifest",
   "/favicon.svg",
