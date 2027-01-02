@@ -120,14 +120,26 @@ function ollamaCorsError(): Response {
 }
 
 async function fetchOllamaInventory(signal?: AbortSignal | null): Promise<ModelInventory> {
-  const res = await nativeFetch!(`${getOllamaBase()}/api/tags`, {
-    signal: signal ?? null,
-  });
-  if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
-  const payload = (await res.json()) as {
-    models?: Array<{ name?: string; model?: string; size?: number }>;
-  };
-  const tags = payload.models ?? [];
+  const base = getOllamaBase();
+  let tags: Array<{ name?: string; model?: string; size?: number }> = [];
+
+  try {
+    const res = await nativeFetch!(`${base}/api/tags`, { signal: signal ?? null });
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        models?: Array<{ name?: string; model?: string; size?: number }>;
+      };
+      tags = payload.models ?? [];
+    } else {
+      throw new Error(`HTTP ${res.status}`);
+    }
+  } catch {
+    // Fallback for LM Studio / OpenAI-compatible servers (/v1/models)
+    const oaiRes = await nativeFetch!(`${base}/v1/models`, { signal: signal ?? null });
+    if (!oaiRes.ok) throw new Error(`Server returned HTTP ${oaiRes.status}`);
+    const payload = (await oaiRes.json()) as { data?: Array<{ id?: string }> };
+    tags = (payload.data ?? []).map((m) => ({ name: m.id ?? "" }));
+  }
 
   const supportedByCanonical = new Map<string, { id: string; name: string; tag: string }>();
   for (const model of models) {
@@ -175,12 +187,19 @@ function saveConversations(list: Conversation[]) {
   writeStore("conversations", list);
 }
 
+function isOpenAiEndpoint(base: string): boolean {
+  return /:1234\b|\/v1\b/i.test(base);
+}
+
 async function handleHostedChat(request: Request): Promise<Response> {
   const body = (await request.json().catch(() => ({}))) as {
     conversationId?: string;
     messageId?: string;
     modelId?: string;
     content?: string;
+    webMode?: "off" | "auto" | "on";
+    think?: boolean;
+    systemPrompt?: string;
   };
   const content = (body.content ?? "").trim();
   const modelId = body.modelId ?? "";
@@ -228,18 +247,25 @@ async function handleHostedChat(request: Request): Promise<Response> {
   saveConversations(conversations);
 
   const internetEnabled = readStore<boolean>("internet", false);
+  const webMode = body.webMode ?? (internetEnabled ? "auto" : "off");
   const intent = searchIntent(content, priorMessages);
+  const shouldSearch = webMode === "on" || (webMode === "auto" && internetEnabled && intent.needed);
+  const searchQuery = intent.query || content.slice(0, 240);
   let webSearchEvent: WebSearch | undefined;
 
   const ollamaMessages: Array<{ role: string; content: string }> = [];
 
-  if (internetEnabled && intent.needed && intent.query) {
+  if (typeof body.systemPrompt === "string" && body.systemPrompt.trim()) {
+    ollamaMessages.push({ role: "system", content: body.systemPrompt.trim() });
+  }
+
+  if (shouldSearch && searchQuery) {
     try {
       const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
       const searchRes = await nativeFetch!("/api/web-search", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ query: intent.query }),
+        body: JSON.stringify({ query: searchQuery }),
         signal: searchSignal,
       });
       if (searchRes.ok) {
@@ -295,32 +321,56 @@ async function handleHostedChat(request: Request): Promise<Response> {
     options["top_p"] = savedPrefs.topP;
   }
 
-  let ollamaRes: Response;
+  const base = getOllamaBase();
+  const useOpenAi = isOpenAiEndpoint(base);
+
+  let llmRes: Response;
   try {
-    ollamaRes = await nativeFetch!(`${getOllamaBase()}/api/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: modelTag,
-        messages: ollamaMessages,
-        stream: true,
-        keep_alive: "15m",
-        options,
-      }),
-      signal: request.signal,
-    });
+    if (useOpenAi) {
+      llmRes = await nativeFetch!(`${base.replace(/\/v1$/, "")}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: modelTag,
+          messages: ollamaMessages,
+          stream: true,
+          max_tokens: options["num_predict"],
+          ...(typeof options["temperature"] === "number"
+            ? { temperature: options["temperature"] }
+            : {}),
+        }),
+        signal: request.signal,
+      });
+    } else {
+      llmRes = await nativeFetch!(`${base}/api/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: modelTag,
+          messages: ollamaMessages,
+          stream: true,
+          keep_alive: "30m",
+          ...(typeof body.think === "boolean" ? { think: body.think } : {}),
+          options,
+        }),
+        signal: request.signal,
+      });
+    }
   } catch {
     return ollamaCorsError();
   }
 
-  if (!ollamaRes.ok || !ollamaRes.body) {
-    return jsonResponse({ error: `Ollama returned HTTP ${ollamaRes.status}.` }, 502);
+  if (!llmRes.ok || !llmRes.body) {
+    return jsonResponse({ error: `Local model server returned HTTP ${llmRes.status}.` }, 502);
   }
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const reader = ollamaRes.body.getReader();
+  const reader = llmRes.body.getReader();
   let accumulated = "";
+  const startedMs = performance.now();
+  let firstTokenMs: number | null = null;
+  let tokenCount = 0;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -335,20 +385,64 @@ async function handleHostedChat(request: Request): Promise<Response> {
           pending += decoder.decode(value, { stream: true });
           const lines = pending.split("\n");
           pending = lines.pop() ?? "";
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            try {
-              const parsed = JSON.parse(line) as { message?: { content?: string }; done?: boolean };
-              if (typeof parsed.message?.content === "string") {
-                accumulated += parsed.message.content;
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            if (useOpenAi) {
+              if (!line.startsWith("data:")) continue;
+              const payload = line.slice(5).trim();
+              if (payload === "[DONE]") {
+                controller.enqueue(encoder.encode(`${JSON.stringify({ done: true })}\n`));
+                continue;
               }
+              try {
+                const parsed = JSON.parse(payload) as {
+                  choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+                };
+                const delta = parsed.choices?.[0]?.delta;
+                const chunk = delta?.content ?? "";
+                const thinking = delta?.reasoning_content ?? "";
+                if (chunk) {
+                  if (firstTokenMs === null) firstTokenMs = performance.now();
+                  accumulated += chunk;
+                  tokenCount++;
+                }
+                if (chunk || thinking) {
+                  controller.enqueue(
+                    encoder.encode(
+                      `${JSON.stringify({
+                        message: { content: chunk, ...(thinking ? { thinking } : {}) },
+                        done: false,
+                      })}\n`,
+                    ),
+                  );
+                }
+              } catch {
+                /* ignore keepalive */
+              }
+              continue;
+            }
+            try {
+              const parsed = JSON.parse(line) as {
+                message?: { content?: string };
+                done?: boolean;
+                eval_count?: number;
+              };
+              if (typeof parsed.message?.content === "string" && parsed.message.content) {
+                if (firstTokenMs === null) firstTokenMs = performance.now();
+                accumulated += parsed.message.content;
+                tokenCount++;
+              }
+              if (typeof parsed.eval_count === "number") tokenCount = parsed.eval_count;
             } catch {
               /* forward raw line */
             }
             controller.enqueue(encoder.encode(`${line}\n`));
           }
         }
-        if (pending.trim()) controller.enqueue(encoder.encode(`${pending}\n`));
+        if (pending.trim() && !useOpenAi) controller.enqueue(encoder.encode(`${pending}\n`));
+        if (useOpenAi) controller.enqueue(encoder.encode(`${JSON.stringify({ done: true })}\n`));
+        const elapsedMs = Math.max(1, performance.now() - startedMs);
         const list = getConversations();
         const target = list.find((c) => c.id === conversationId);
         const msg = target?.messages.find((m) => m.id === assistantId);
@@ -356,6 +450,15 @@ async function handleHostedChat(request: Request): Promise<Response> {
           msg.content = accumulated;
           msg.status = accumulated ? "complete" : "error";
           if (webSearchEvent) msg.webSearch = webSearchEvent;
+          if (accumulated) {
+            msg.performance = {
+              modelTag,
+              elapsedMs: Math.round(elapsedMs),
+              outputTokens: tokenCount,
+              tokensPerSecond: Number(((tokenCount / elapsedMs) * 1000).toFixed(1)),
+              ...(firstTokenMs !== null ? { runtimeMs: Math.round(firstTokenMs - startedMs) } : {}),
+            };
+          }
           saveConversations(list);
         }
         controller.close();
@@ -382,6 +485,24 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
 
   if (p === "/api/system") {
     return jsonResponse(detectBrowserSystemInfo());
+  }
+
+  if (p === "/api/models/warm" && method === "POST") {
+    const base = getOllamaBase();
+    if (isOpenAiEndpoint(base)) return jsonResponse({ ok: true });
+    try {
+      const body = init?.body ? (JSON.parse(String(init.body)) as { tag?: string }) : {};
+      if (!body.tag) return jsonResponse({ ok: false }, 400);
+      await nativeFetch!(`${base}/api/generate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: body.tag, prompt: "", keep_alive: "30m" }),
+        signal: init?.signal ?? null,
+      });
+      return jsonResponse({ ok: true });
+    } catch {
+      return jsonResponse({ ok: false }, 503);
+    }
   }
 
   if (p === "/api/models") {
@@ -412,9 +533,13 @@ async function handleHostedApi(url: URL, init?: RequestInit): Promise<Response |
 
   if (p === "/api/models/pull" && method === "POST") {
     try {
-      const body = init?.body ? (JSON.parse(String(init.body)) as { modelId?: string }) : {};
-      const tag = body.modelId ? ollamaModelTags[body.modelId] : undefined;
-      if (!tag) return jsonResponse({ error: "Unsupported model." }, 400);
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as { modelId?: string; tag?: string })
+        : {};
+      const tag =
+        (typeof body.tag === "string" && body.tag.trim()) ||
+        (body.modelId ? ollamaModelTags[body.modelId] : undefined);
+      if (!tag) return jsonResponse({ error: "Provide a valid Ollama model tag." }, 400);
       const res = await nativeFetch!(`${getOllamaBase()}/api/pull`, {
         method: "POST",
         headers: { "content-type": "application/json" },

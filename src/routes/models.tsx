@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AppShell, PageHeader } from "@/components/app-shell";
 import { StatusDot } from "@/components/brand";
 import { FitBadge } from "@/components/models/fit-badge";
 import { models } from "@/lib/model-config";
 import { useModelLibrary } from "@/hooks/use-model-library";
-import type { InstalledModel } from "@/lib/model-manager";
+import type { InstalledModel, InstallProgress } from "@/lib/model-manager";
+import { POPULAR_OLLAMA_TAGS, pullCustomModelTag } from "@/lib/harness";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -37,6 +38,34 @@ function ModelsPage() {
   const system = hardware.data;
   const library = useModelLibrary();
   const [removing, setRemoving] = useState<InstalledModel | null>(null);
+  const [customTag, setCustomTag] = useState("");
+  const [customPulling, setCustomPulling] = useState<string | null>(null);
+  const [customProgress, setCustomProgress] = useState<InstallProgress | null>(null);
+  const [customError, setCustomError] = useState<string | null>(null);
+  const customAbort = useRef<AbortController | null>(null);
+
+  async function pullCustom(tag: string) {
+    const clean = tag.trim();
+    if (!clean || customPulling) return;
+    const controller = new AbortController();
+    customAbort.current = controller;
+    setCustomPulling(clean);
+    setCustomProgress(null);
+    setCustomError(null);
+    try {
+      await pullCustomModelTag(clean, setCustomProgress, controller.signal);
+      setCustomTag("");
+      await library.refresh();
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setCustomError(cause instanceof Error ? cause.message : `Could not pull ${clean}.`);
+      }
+    } finally {
+      if (customAbort.current === controller) customAbort.current = null;
+      setCustomPulling(null);
+      setCustomProgress(null);
+    }
+  }
   const mine = library.inventory?.installed ?? [];
   const available = (library.inventory?.supported ?? [])
     .filter((m) => !m.installed)
@@ -52,7 +81,7 @@ function ModelsPage() {
           ]
         : [];
     });
-  const disabled = library.loading || !library.ready || !!library.operation;
+  const disabled = library.loading || !library.ready || !!library.operation || !!customPulling;
 
   return (
     <AppShell>
@@ -113,7 +142,7 @@ function ModelsPage() {
             </div>
             <button
               className="btn-secondary"
-              disabled={library.loading || !!library.operation}
+              disabled={library.loading || !!library.operation || !!customPulling}
               onClick={() => {
                 void library.refresh();
               }}
@@ -121,6 +150,77 @@ function ModelsPage() {
               Refresh
             </button>
           </div>
+          <section className="panel p-6">
+            <h2 className="eyebrow">Pull Any Ollama Model</h2>
+            <p className="mt-1.5 text-sm text-muted-foreground">
+              Download any tag from the Ollama library directly to your computer.
+            </p>
+            <form
+              className="mt-4 flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void pullCustom(customTag);
+              }}
+            >
+              <input
+                aria-label="Ollama model tag"
+                value={customTag}
+                disabled={disabled}
+                onChange={(e) => setCustomTag(e.target.value)}
+                placeholder="e.g. qwen3:8b, llama3.2:3b, gemma3:4b"
+                className="h-9 min-w-[260px] flex-1 rounded-md border border-input bg-background px-3 font-mono text-sm outline-none focus:ring-2 focus:ring-ring"
+              />
+              {customPulling ? (
+                <button
+                  type="button"
+                  onClick={() => customAbort.current?.abort()}
+                  className="btn-secondary h-9"
+                >
+                  Cancel pull
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={disabled || !customTag.trim()}
+                  className="btn-primary h-9 px-4 text-sm"
+                >
+                  Pull model
+                </button>
+              )}
+            </form>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              {POPULAR_OLLAMA_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setCustomTag(tag)}
+                  className="rounded-md border border-border bg-muted/50 px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-40"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+            {customPulling && (
+              <div className="mt-4">
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={`h-full bg-primary transition-[width] ${customProgress?.percent == null ? "animate-pulse opacity-40" : ""}`}
+                    style={{ width: `${customProgress?.percent ?? 100}%` }}
+                  />
+                </div>
+                <p role="status" className="mt-2 text-xs text-muted-foreground">
+                  Pulling {customPulling}: {customProgress?.label ?? "Connecting to Ollama…"}
+                  {customProgress?.percent != null ? ` — ${customProgress.percent}%` : ""}
+                </p>
+              </div>
+            )}
+            {customError && (
+              <p role="alert" className="mt-3 text-sm text-destructive">
+                {customError}
+              </p>
+            )}
+          </section>
           <section>
             <h2 className="eyebrow">Installed Models</h2>
             <div className="mt-4 space-y-3">

@@ -1,5 +1,7 @@
 import { NotificationIndicator } from "./notification-indicator";
 import { PwaInstallButton } from "./pwa-install-button";
+import { CommandPalette } from "./command-palette";
+import { EndpointSwitcherDialog } from "./endpoint-switcher";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -8,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import { StatusDot, Wordmark } from "@/components/brand";
 import { useConversations } from "@/hooks/use-conversations";
 import {
@@ -19,24 +22,31 @@ import {
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog";
 import { useAppState } from "@/lib/store";
+import { harnessStore, useHarnessState } from "@/lib/harness";
 
-const nav = [
+const primaryNav = [
   { to: "/chat", label: "Chats" },
   { to: "/models", label: "Models" },
+  { to: "/settings", label: "Settings" },
+] as const;
+
+const workspaceNav = [
   { to: "/files", label: "Files" },
   { to: "/tasks", label: "Tasks" },
   { to: "/calendar", label: "Calendar" },
-  { to: "/settings", label: "Settings" },
 ] as const;
 
 export function AppShell({ children, onNewChat }: { children: ReactNode; onNewChat?: () => void }) {
   const { running } = useAppState();
+  const harness = useHarnessState();
   const navigate = useNavigate();
   const search = useSearch({ strict: false });
   const history = useConversations();
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null);
   const [showEmpty, setShowEmpty] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [endpointOpen, setEndpointOpen] = useState(false);
   const entries = history.recent.data?.filter((c) => (showEmpty ? c.isEmpty : !c.isEmpty));
   async function newChat() {
     onNewChat?.();
@@ -61,19 +71,31 @@ export function AppShell({ children, onNewChat }: { children: ReactNode; onNewCh
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-panel px-3 py-5">
-        <Link to="/" className="px-2">
-          <Wordmark />
-        </Link>
+        <div className="flex items-center justify-between px-2">
+          <Link to="/chat">
+            <Wordmark />
+          </Link>
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            title="Command palette (⌘K)"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-muted/50 px-2 font-mono text-[11px] text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+          >
+            <Search className="h-3 w-3" aria-hidden="true" />
+            ⌘K
+          </button>
+        </div>
         <button
           onClick={() => {
             void newChat();
           }}
-          className="btn-secondary mt-6 h-9 justify-start"
+          className="btn-secondary mt-5 h-9 justify-start"
         >
           <span className="text-primary">+</span> New Chat
         </button>
-        <nav className="mt-6 space-y-0.5">
-          {nav.map((n) => (
+        <nav className="mt-5 space-y-0.5">
+          {primaryNav.map((n) => (
             <Link
               key={n.to}
               to={n.to}
@@ -84,7 +106,35 @@ export function AppShell({ children, onNewChat }: { children: ReactNode; onNewCh
             </Link>
           ))}
         </nav>
-        <p className="eyebrow mt-8 px-3">Recent</p>
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => harnessStore.set({ workspaceExpanded: !harness.workspaceExpanded })}
+            className="eyebrow flex w-full items-center justify-between px-3 py-1 hover:text-foreground"
+          >
+            <span>Workspace</span>
+            {harness.workspaceExpanded ? (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+          {harness.workspaceExpanded && (
+            <nav className="mt-1 space-y-0.5">
+              {workspaceNav.map((n) => (
+                <Link
+                  key={n.to}
+                  to={n.to}
+                  className="block rounded-md px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  activeProps={{ className: "bg-accent text-foreground" }}
+                >
+                  {n.label}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </div>
+        <p className="eyebrow mt-6 px-3">Recent</p>
         {history.recent.isPending && (
           <p className="px-3 py-2 text-xs text-subtle">Loading conversations…</p>
         )}
@@ -166,12 +216,35 @@ export function AppShell({ children, onNewChat }: { children: ReactNode; onNewCh
         </ul>
         <NotificationIndicator />
         <PwaInstallButton compact />
-        <div className="mt-auto flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm">
+        <button
+          type="button"
+          onClick={() => setEndpointOpen(true)}
+          title="Click to switch Ollama / LM Studio endpoint"
+          className="mt-auto flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-sm transition-colors hover:border-border-strong hover:bg-accent/50"
+        >
           <StatusDot tone={running ? "success" : "muted"} />
-          {running ? "Local model selected" : "No model selected"}
-        </div>
+          <span className="min-w-0 flex-1 truncate">
+            {running ? "Local model selected" : "No model selected"}
+          </span>
+        </button>
       </aside>
       <main className="flex min-w-0 flex-1 flex-col">{children}</main>
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        conversations={history.recent.data ?? []}
+        onNewChat={() => {
+          void newChat();
+        }}
+        onOpenEndpoint={() => setEndpointOpen(true)}
+      />
+      <EndpointSwitcherDialog
+        open={endpointOpen}
+        onOpenChange={setEndpointOpen}
+        onSaved={() => {
+          window.location.reload();
+        }}
+      />
       <AlertDialog
         open={!!renaming}
         onOpenChange={(open) => {

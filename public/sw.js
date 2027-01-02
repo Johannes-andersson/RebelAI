@@ -1,10 +1,9 @@
-const CACHE_NAME = "rebel-ai-static-v2";
+const CACHE_NAME = "rebel-ai-static-v3";
 const PRECACHE_URLS = [
   "/manifest.webmanifest",
-  "/favicon.svg",
-  "/apple-touch-icon.png",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
+  "/apple-touch-icon-v2.png",
+  "/icons/rebel-icon-192-v2.png",
+  "/icons/rebel-icon-512-v2.png",
 ];
 
 const OFFLINE_HTML = `<!doctype html>

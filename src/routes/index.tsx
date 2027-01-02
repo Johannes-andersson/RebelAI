@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Complete,
   Detect,
@@ -49,6 +49,17 @@ function Onboarding() {
   const navigate = useNavigate();
   const model = catalog.find((m) => m.id === modelId);
   const setup = useModelSetup(modelId ?? null, ["recommend", "install", "complete"].includes(step));
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isStandalone =
+      typeof window.matchMedia === "function" &&
+      (window.matchMedia("(display-mode: standalone)").matches ||
+        window.matchMedia("(display-mode: window-controls-overlay)").matches);
+    if (isStandalone) {
+      void navigate({ to: "/chat", replace: true });
+    }
+  }, [navigate]);
 
   const finish = useCallback(
     (verified: ModelAvailability, goToChat = false) => {

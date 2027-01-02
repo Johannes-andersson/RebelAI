@@ -35,11 +35,13 @@ export async function* readChatStream(body: ReadableStream<Uint8Array>, signal?:
         if (typeof event.error === "string") throw new Error(event.error);
         const search = webSearchSchema.safeParse(event.webSearch);
         const text = typeof event.message?.content === "string" ? event.message.content : "";
+        const thinking = typeof event.message?.thinking === "string" ? event.message.thinking : "";
         hasText ||= !!text;
         if (event.done === true && !hasText)
           throw new Error("Ollama returned no reply. Please try again.");
         yield {
           text,
+          thinking,
           metrics: ollamaMetrics(event),
           done: event.done === true,
           webSearch: search.success ? search.data : undefined,

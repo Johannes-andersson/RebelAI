@@ -65,6 +65,7 @@ async function main() {
         "  Content-Type: application/javascript; charset=utf-8",
         "",
         "/manifest.webmanifest",
+        "  Cache-Control: no-cache",
         "  Content-Type: application/manifest+json; charset=utf-8",
         "",
       ].join("\n"),

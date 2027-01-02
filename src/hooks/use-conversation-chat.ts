@@ -5,7 +5,14 @@ import { conversations, conversationKeys } from "@/lib/conversations";
 import { chatRuntime, type ChatRequest } from "@/lib/runtime";
 import { appStore, applyModelInventory, useAppState } from "@/lib/store";
 import { modelManager } from "@/lib/model-manager";
+import { activeSystemPrompt, harnessStore, subscribeThinking, warmModel } from "@/lib/harness";
 import type { StoredMessage } from "@/lib/types";
+
+export interface LiveStreamStats {
+  ttftMs: number | null;
+  tokensPerSecond: number | null;
+  chunks: number;
+}
 
 export function useConversationChat(id: string | undefined) {
   const navigate = useNavigate();
@@ -13,6 +20,8 @@ export function useConversationChat(id: string | undefined) {
   const state = useAppState();
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
+  const [thinkingByMessage, setThinkingByMessage] = useState<Record<string, string>>({});
+  const [liveStats, setLiveStats] = useState<LiveStreamStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [inventoryReady, setInventoryReady] = useState(false);
@@ -32,6 +41,16 @@ export function useConversationChat(id: string | undefined) {
   });
 
   useEffect(() => {
+    if (typeof subscribeThinking !== "function") return;
+    return subscribeThinking((assistantId, chunk) => {
+      setThinkingByMessage((prev) => ({
+        ...prev,
+        [assistantId]: (prev[assistantId] ?? "") + chunk,
+      }));
+    });
+  }, []);
+
+  useEffect(() => {
     mounted.current = true;
     setInventoryReady(false);
     setInventoryAvailable(false);
@@ -43,6 +62,8 @@ export function useConversationChat(id: string | undefined) {
         applyModelInventory(inventory);
         setInventoryAvailable(true);
         setInventoryReady(true);
+        const active = inventory.installed.find((m) => m.id === appStore.get().activeModelId);
+        if (active) void warmModel(active.tag);
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
@@ -67,6 +88,7 @@ export function useConversationChat(id: string | undefined) {
     if (detail.data.modelTag) {
       const model = state.installedModels.find((m) => m.tag === detail.data!.modelTag);
       appStore.set({ activeModelId: model?.id ?? "", running: model?.id ?? null });
+      if (model) void warmModel(model.tag);
       if (!model)
         setError(
           `The saved model ${detail.data.modelTag} is not installed. Select another installed model to continue.`,
@@ -131,7 +153,13 @@ export function useConversationChat(id: string | undefined) {
 
     setStreaming(assistantId);
     setError(null);
+    const startedMs = performance.now();
+    let firstTokenAt: number | null = null;
+    let chunkCount = 0;
+    setLiveStats({ ttftMs: null, tokensPerSecond: null, chunks: 0 });
     let firstToken = true;
+    const harness = harnessStore.get();
+    const systemPrompt = activeSystemPrompt(harness);
     try {
       await chatRuntime.streamReply(
         {
@@ -141,6 +169,9 @@ export function useConversationChat(id: string | undefined) {
           modelId: selected,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           content,
+          webMode: harness.webMode,
+          think: harness.thinkMode === "think",
+          ...(systemPrompt ? { systemPrompt } : {}),
           ...(revision ? { revision } : {}),
           ...(attachments?.length ? { attachments } : {}),
           ...(fileIds?.length ? { fileIds } : {}),
@@ -148,6 +179,15 @@ export function useConversationChat(id: string | undefined) {
         (chunk) => {
           if (request.current !== controller || controller.signal.aborted) return;
           accept();
+          const nowMs = performance.now();
+          if (firstTokenAt === null) firstTokenAt = nowMs;
+          chunkCount++;
+          const elapsedSec = Math.max(0.05, (nowMs - startedMs) / 1000);
+          setLiveStats({
+            ttftMs: Math.round(firstTokenAt - startedMs),
+            tokensPerSecond: Number((chunkCount / elapsedSec).toFixed(1)),
+            chunks: chunkCount,
+          });
           if (firstToken) {
             firstToken = false;
             void client.invalidateQueries({ queryKey: conversationKeys.list });
@@ -211,6 +251,7 @@ export function useConversationChat(id: string | undefined) {
       if (!mounted.current) return;
       appStore.set({ activeModelId: modelId, running: modelId });
       setError(null);
+      void warmModel(model.tag);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save the model selection.");
     } finally {
@@ -220,6 +261,8 @@ export function useConversationChat(id: string | undefined) {
   return {
     messages,
     streaming,
+    thinkingByMessage,
+    liveStats,
     error: error ?? detail.error?.message ?? null,
     loading: !!id && detail.isPending,
     modelLoading: !inventoryReady,

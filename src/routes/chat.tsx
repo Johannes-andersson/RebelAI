@@ -16,8 +16,25 @@ import { useDocuments } from "@/hooks/use-documents";
 import { ConversationDocuments, MessageSources } from "@/components/conversation-documents";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { Brain, Globe, Sparkles, Zap } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { StatusDot } from "@/components/brand";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  harnessStore,
+  PERSONA_PRESETS,
+  useHarnessState,
+  type PersonaId,
+  type WebMode,
+} from "@/lib/harness";
 
 import { useConversationChat } from "@/hooks/use-conversation-chat";
 import { useAppState } from "@/lib/store";
@@ -64,6 +81,12 @@ function ChatPage() {
   );
 }
 
+const nextWebMode: Record<WebMode, WebMode> = {
+  off: "auto",
+  auto: "on",
+  on: "off",
+};
+
 function ChatSession({
   conversationId,
   resetDraft,
@@ -72,6 +95,7 @@ function ChatSession({
   resetDraft: () => void;
 }) {
   const { activeModelId, installedModels } = useAppState();
+  const harness = useHarnessState();
   const model = installedModels.find((m) => m.id === activeModelId);
   const modelName = model?.name ?? "No model selected";
   const chat = useConversationChat(conversationId);
@@ -83,6 +107,8 @@ function ChatSession({
   const [fileIds, setFileIds] = useState<string[]>([]);
   const [preparing, setPreparing] = useState(false);
   const [attachmentError, setAttachmentError] = useState("");
+  const [personaModalOpen, setPersonaModalOpen] = useState(false);
+  const [customPromptDraft, setCustomPromptDraft] = useState(harness.customSystemPrompt);
   const preparingRef = useRef(false);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [confirmEdit, setConfirmEdit] = useState(false);
@@ -90,7 +116,15 @@ function ChatSession({
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (following.current) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [messages]);
+  }, [messages, chat.thinkingByMessage]);
+  useEffect(() => {
+    if (!streaming) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") chat.stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [streaming, chat]);
   function resend() {
     if (!editing || !editing.text.trim() || chat.pending) return;
     const index = messages.findIndex((m) => m.id === editing.id);
@@ -150,7 +184,7 @@ function ChatSession({
         setEditing(null);
       }}
     >
-      <header className="flex items-center justify-between border-b border-border px-8 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-4">
         <div>
           <h1 className="font-medium">Rebel AI</h1>
           <p className="text-xs text-muted-foreground">
@@ -158,36 +192,78 @@ function ChatSession({
               ? "Checking saved model…"
               : chat.modelUnavailable
                 ? "Ollama unavailable"
-                : `${modelName} • Local${model ? ` · ${model.tag}` : ""}`}
+                : `${modelName} • Local${model ? ` · ${model.tag}` : ""}${
+                    model && harness.warmingModel === model.tag
+                      ? " · Warming…"
+                      : model && harness.warmModelTag === model.tag
+                        ? " · Warm"
+                        : ""
+                  }`}
           </p>
         </div>
-        <select
-          aria-label="Conversation model"
-          value={activeModelId}
-          disabled={
-            chat.pending ||
-            chat.loading ||
-            chat.modelLoading ||
-            chat.modelUnavailable ||
-            chat.saving ||
-            installedModels.length === 0
-          }
-          onChange={(e) => {
-            void chat.selectModel(e.target.value);
-          }}
-          className="h-9 rounded-md border border-input bg-panel px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
-        >
-          {!model && (
-            <option value="">
-              {installedModels.length ? "Select a model" : "No installed model"}
-            </option>
-          )}
-          {installedModels.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-md border border-input bg-panel px-2.5 h-9">
+            <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+            <select
+              aria-label="System persona"
+              value={harness.personaId}
+              onChange={(e) => {
+                const next = e.target.value as PersonaId;
+                harnessStore.set({ personaId: next });
+                if (next === "custom") {
+                  setCustomPromptDraft(harness.customSystemPrompt);
+                  setPersonaModalOpen(true);
+                }
+              }}
+              className="bg-transparent text-xs outline-none"
+            >
+              {PERSONA_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            {harness.personaId === "custom" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomPromptDraft(harness.customSystemPrompt);
+                  setPersonaModalOpen(true);
+                }}
+                className="text-xs text-primary hover:underline"
+              >
+                Edit
+              </button>
+            )}
+          </div>
+          <select
+            aria-label="Conversation model"
+            value={activeModelId}
+            disabled={
+              chat.pending ||
+              chat.loading ||
+              chat.modelLoading ||
+              chat.modelUnavailable ||
+              chat.saving ||
+              installedModels.length === 0
+            }
+            onChange={(e) => {
+              void chat.selectModel(e.target.value);
+            }}
+            className="h-9 rounded-md border border-input bg-panel px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+          >
+            {!model && (
+              <option value="">
+                {installedModels.length ? "Select a model" : "No installed model"}
+              </option>
+            )}
+            {installedModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </header>
 
       <div
@@ -313,6 +389,19 @@ function ChatSession({
                 <div key={m.id} className="flex gap-4 animate-in fade-in">
                   <span className="mt-1 h-6 w-6 shrink-0 rounded-md bg-primary-soft" />
                   <div className="min-w-0 flex-1">
+                    {chat.thinkingByMessage[m.id] && (
+                      <details
+                        open={m.id === streaming && !m.content}
+                        className="mb-3 rounded-lg border border-border bg-panel/70 px-3 py-2 text-xs text-muted-foreground"
+                      >
+                        <summary className="cursor-pointer select-none font-medium text-foreground/80">
+                          {m.id === streaming && !m.content ? "Thinking…" : "Thought process"}
+                        </summary>
+                        <p className="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-subtle">
+                          {chat.thinkingByMessage[m.id]}
+                        </p>
+                      </details>
+                    )}
                     {m.content ? (
                       <AssistantMessage
                         content={m.content}
@@ -322,6 +411,15 @@ function ChatSession({
                     ) : (
                       <p className="text-subtle">
                         {m.status === "pending" ? "Thinking…" : "No reply was completed."}
+                      </p>
+                    )}
+                    {m.id === streaming && chat.liveStats?.tokensPerSecond != null && (
+                      <p className="mt-2 font-mono text-[11px] text-subtle">
+                        {chat.liveStats.tokensPerSecond} tok/s
+                        {chat.liveStats.ttftMs != null
+                          ? ` · ${(chat.liveStats.ttftMs / 1000).toFixed(2)}s TTFT`
+                          : ""}
+                        {" · Esc to stop"}
                       </p>
                     )}
                     {m.status !== "complete" && m.id !== streaming && (
@@ -477,11 +575,54 @@ function ChatSession({
             placeholder="Message Rebel AI..."
             className="resize-none bg-transparent px-2 py-1 outline-none placeholder:text-subtle"
           />
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <StatusDot /> {modelName}
               </span>
+              <button
+                type="button"
+                onClick={() => harnessStore.set({ webMode: nextWebMode[harness.webMode] })}
+                title="Cycle web search: Off, Auto, or Always On"
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+                  harness.webMode === "on"
+                    ? "border-primary/50 bg-primary-soft text-primary"
+                    : harness.webMode === "auto"
+                      ? "border-border bg-muted/60 text-foreground"
+                      : "border-border text-subtle hover:text-foreground"
+                }`}
+              >
+                <Globe className="h-3 w-3" aria-hidden="true" />
+                Web: {harness.webMode === "on" ? "On" : harness.webMode === "auto" ? "Auto" : "Off"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  harnessStore.set({
+                    thinkMode: harness.thinkMode === "fast" ? "think" : "fast",
+                  })
+                }
+                title="Toggle Fast mode vs. Reasoning/Thinking stream"
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+                  harness.thinkMode === "think"
+                    ? "border-primary/50 bg-primary-soft text-primary"
+                    : "border-border text-subtle hover:text-foreground"
+                }`}
+              >
+                {harness.thinkMode === "think" ? (
+                  <>
+                    <Brain className="h-3 w-3" aria-hidden="true" />
+                    Think
+                  </>
+                ) : (
+                  <>
+                    <Zap className="h-3 w-3" aria-hidden="true" />
+                    Fast
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
               {streaming ? (
                 <button
                   type="button"
@@ -516,9 +657,42 @@ function ChatSession({
         </form>
         <p className="mt-3 text-center text-xs text-subtle">
           {modelName}
-          {model ? " • Selected for local chat" : ""}
+          {model ? " • Selected for local chat" : ""} · Press ⌘K for command palette
         </p>
       </div>
+      <AlertDialog open={personaModalOpen} onOpenChange={setPersonaModalOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Custom system prompt</AlertDialogTitle>
+            <AlertDialogDescription>
+              Sent as the system instruction for your local model when the Custom persona is active.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <textarea
+            rows={5}
+            value={customPromptDraft}
+            onChange={(e) => setCustomPromptDraft(e.target.value)}
+            placeholder="e.g. You are a senior TypeScript engineer. Answer concisely with runnable code."
+            className="w-full rounded-md border border-input bg-background p-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                harnessStore.set({
+                  personaId: "custom",
+                  customSystemPrompt: customPromptDraft.trim(),
+                });
+                setPersonaModalOpen(false);
+              }}
+            >
+              Save instructions
+            </button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

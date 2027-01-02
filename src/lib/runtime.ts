@@ -1,11 +1,15 @@
 import type { WebSearch } from "./web-search";
 import { readChatStream } from "./chat-stream";
+import { emitThinking } from "./harness";
 export interface ChatRequest {
   attachments?: import("./attachment-config").PendingAttachment[];
   fileIds?: string[];
   newConversation?: boolean;
   timeZone?: string;
   revision?: { kind: "regenerate" | "edit"; userMessageId: string; expectedTailId: string };
+  webMode?: "off" | "auto" | "on";
+  think?: boolean;
+  systemPrompt?: string;
   modelId: string;
   conversationId: string;
   messageId: string;
@@ -45,8 +49,10 @@ export const chatRuntime: ChatRuntime = {
     if (!response.body) throw new Error("The chat server returned an empty response.");
 
     onAccepted?.();
+    const assistantId = `${request.messageId}:assistant`;
     for await (const event of readChatStream(response.body, signal)) {
       if (event.webSearch) onSearch?.(event.webSearch);
+      if (event.thinking) emitThinking(assistantId, event.thinking);
       if (event.text) onToken(event.text);
     }
   },
